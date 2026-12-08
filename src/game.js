@@ -27,13 +27,14 @@ const H = canvas.height;
 // 1. 설정값
 // ---------------------------------------------------------------
 const CONFIG = {
-  roadLeft: 50,            // 도로 왼쪽 끝 x
-  roadRight: W - 50,       // 도로 오른쪽 끝 x
+  roadLeft: 60,            // 도로 왼쪽 끝 x (road.png 의 아스팔트 시작 위치에 맞춤)
+  roadRight: W - 60,       // 도로 오른쪽 끝 x
   scrollSpeed: 110,        // 화면이 내려오는 속도 (픽셀/초)
   squadY: H - 130,         // 분대가 서 있는 y 위치
   squadMoveSpeed: 420,     // 키보드로 움직일 때 속도
   bulletSpeed: 560,        // 총알 속도
   startSoldiers: 5,        // 시작 병사 수
+  soldierGap: 17,          // 병사 사이 가로 간격
   maxDrawnSoldiers: 60,    // 화면에 그리는 병사 최대 수 (성능용)
 };
 
@@ -138,7 +139,7 @@ function spawnEvent(ev) {
       zombies.push({
         x: randInt(CONFIG.roadLeft + 15, CONFIG.roadRight - 15),
         y: -20 - Math.random() * 260,
-        r: 13,
+        r: 16,
         hp: ev.hp,
         maxHp: ev.hp,
         boss: false,
@@ -203,7 +204,8 @@ function update(dt) {
   // 분대 이동 (키보드 우선, 아니면 마우스/터치 위치로 부드럽게 따라감)
   if (keys.ArrowLeft || keys.a) squad.targetX = squad.x - CONFIG.squadMoveSpeed * dt * 3;
   if (keys.ArrowRight || keys.d) squad.targetX = squad.x + CONFIG.squadMoveSpeed * dt * 3;
-  squad.targetX = Math.max(CONFIG.roadLeft + 20, Math.min(CONFIG.roadRight - 20, squad.targetX));
+  const half = squadWidth() / 2 + 4; // 분대가 도로 밖으로 나가지 않게
+  squad.targetX = Math.max(CONFIG.roadLeft + half, Math.min(CONFIG.roadRight - half, squad.targetX));
   squad.x += (squad.targetX - squad.x) * Math.min(1, dt * 10);
 
   // 사격: 병사가 많을수록 더 자주, 더 세게 쏜다
@@ -285,7 +287,7 @@ function addText(text, x, y, color) {
 // 병사 수에 따라 분대가 차지하는 폭
 function squadWidth() {
   const shown = Math.min(squad.count, CONFIG.maxDrawnSoldiers);
-  return Math.min(8, Math.max(1, shown)) * 14;
+  return Math.min(8, Math.max(1, shown)) * CONFIG.soldierGap;
 }
 
 // ---------------------------------------------------------------
@@ -322,12 +324,13 @@ function drawRoad() {
   ctx.fillRect(0, 0, W, H);
   if (IMAGES.road) {
     const h = IMAGES.road.height * (W / IMAGES.road.width);
-    for (let y = (distance % h) - h; y < H; y += h) ctx.drawImage(IMAGES.road, 0, y, W, h);
-    return;
+    // 1픽셀씩 겹쳐 그려서 타일 사이에 실금이 보이지 않게 한다
+    for (let y = (distance % h) - h; y < H; y += h) ctx.drawImage(IMAGES.road, 0, Math.floor(y), W, Math.ceil(h) + 1);
+  } else {
+    ctx.fillStyle = '#4a4f5c';
+    ctx.fillRect(CONFIG.roadLeft, 0, CONFIG.roadRight - CONFIG.roadLeft, H);
   }
-  ctx.fillStyle = '#4a4f5c';
-  ctx.fillRect(CONFIG.roadLeft, 0, CONFIG.roadRight - CONFIG.roadLeft, H);
-  ctx.fillStyle = '#d9d9d9'; // 가운데 점선
+  ctx.fillStyle = 'rgba(255,255,255,0.55)'; // 가운데 점선 (달리는 느낌을 준다)
   for (let y = roadOffset - 80; y < H; y += 80) ctx.fillRect(W / 2 - 3, y, 6, 40);
 }
 
@@ -349,7 +352,7 @@ function drawGate(gate, x, y, w, used) {
 function drawZombie(z) {
   const key = z.boss ? 'boss' : 'zombie';
   if (IMAGES[key]) {
-    ctx.drawImage(IMAGES[key], z.x - z.r, z.y - z.r, z.r * 2, z.r * 2);
+    drawSprite(IMAGES[key], z.x, z.y, z.r * (z.boss ? 2.6 : 3));
   } else {
     ctx.fillStyle = z.boss ? '#7d2bd1' : '#6fbf4a';
     ctx.beginPath();
@@ -359,10 +362,11 @@ function drawZombie(z) {
   // 체력바
   if (z.boss || z.maxHp > 1) {
     const w = z.r * 2;
+    const top = z.y - z.r * (IMAGES[key] ? 1.5 : 1) - 10; // 그림은 원보다 키가 커서 더 위에 표시
     ctx.fillStyle = '#000';
-    ctx.fillRect(z.x - w / 2, z.y - z.r - 10, w, 5);
+    ctx.fillRect(z.x - w / 2, top, w, 5);
     ctx.fillStyle = '#ff4d4d';
-    ctx.fillRect(z.x - w / 2, z.y - z.r - 10, w * (z.hp / z.maxHp), 5);
+    ctx.fillRect(z.x - w / 2, top, w * (z.hp / z.maxHp), 5);
   }
 }
 
@@ -373,10 +377,10 @@ function drawSquad() {
     const row = Math.floor(i / perRow);
     const inRow = Math.min(perRow, shown - row * perRow);
     const col = i % perRow;
-    const x = squad.x + (col - (inRow - 1) / 2) * 14;
-    const y = CONFIG.squadY + row * 12;
+    const x = squad.x + (col - (inRow - 1) / 2) * CONFIG.soldierGap;
+    const y = CONFIG.squadY + row * 13;
     if (IMAGES.soldier) {
-      ctx.drawImage(IMAGES.soldier, x - 10, y - 12, 20, 24);
+      drawSprite(IMAGES.soldier, x, y, 44);
     } else {
       ctx.fillStyle = '#2f6fdf';
       ctx.beginPath();
@@ -388,7 +392,13 @@ function drawSquad() {
       ctx.fill();
     }
   }
-  drawLabel(String(squad.count), squad.x, CONFIG.squadY - 28, 22, '#ffffff');
+  drawLabel(String(squad.count), squad.x, CONFIG.squadY - 40, 22, '#ffffff');
+}
+
+// 그림을 (cx, cy) 가운데에, 원래 비율을 유지하면서 높이 height 로 그린다
+function drawSprite(img, cx, cy, height) {
+  const width = height * (img.width / img.height);
+  ctx.drawImage(img, cx - width / 2, cy - height / 2, width, height);
 }
 
 function drawHud() {
