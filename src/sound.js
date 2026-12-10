@@ -103,6 +103,18 @@ const sfx = (() => {
       noise({ dur: 0.25, vol: 0.14, cutoff: 1800 }); // 석상이 부서지는 소리
       [523, 659, 784, 1047].forEach((hz, i) => tone({ from: hz, dur: 0.14, type: 'triangle', vol: 0.12, delay: 0.05 + i * 0.07 }));
     },
+    // 드럼통 폭발
+    explosion() {
+      if (!ready('explosion', 0.15)) return;
+      noise({ dur: 0.5, vol: 0.28, cutoff: 600 });
+      tone({ from: 140, to: 35, dur: 0.45, type: 'sine', vol: 0.22 });
+    },
+    // 상자: 연사 강화 (쭉 올라가는 소리)
+    powerUp() {
+      if (!ready('powerUp', 0.2)) return;
+      noise({ dur: 0.15, vol: 0.1, cutoff: 1500 }); // 상자가 부서지는 소리
+      tone({ from: 300, to: 1400, dur: 0.3, type: 'square', vol: 0.07, delay: 0.04 });
+    },
     // 병사를 잃었을 때
     hurt() {
       if (!ready('hurt', 0.12)) return;

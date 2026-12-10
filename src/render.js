@@ -44,13 +44,14 @@ function draw() {
   const items = [];
   for (const g of gates) items.push({ y: g.y, draw: () => drawGatePair(g) });
   for (const z of zombies) items.push({ y: z.y, draw: () => drawZombie(z) });
-  for (const st of statues) items.push({ y: st.y, draw: () => drawStatue(st) });
+  for (const pr of props) items.push({ y: pr.y, draw: () => drawProp(pr) });
   for (const b of bullets) items.push({ y: b.y, draw: () => drawBullet(b) });
   addLampPosts(items);
   addSoldiers(items);
   items.sort((a, b) => a.y - b.y);
   for (const item of items) item.draw();
 
+  drawBlasts();
   drawMuzzles();
   drawParticles();
   drawFog();
@@ -239,23 +240,32 @@ function drawGate(gate, x0, x1, g) {
   ctx.globalAlpha = 1;
 }
 
+// 좀비 종류에 맞는 그림을 고른다: 전용 그림 → 색을 입힌 zombie.png → 기본 zombie.png
+function zombieImages(z) {
+  if (z.boss) return { image: IMAGES.boss, flash: FLASH_IMAGES.boss };
+  const own = 'zombie_' + z.type;
+  if (IMAGES[own]) return { image: IMAGES[own], flash: FLASH_IMAGES[own] };
+  return { image: TINTED_ZOMBIES[z.type] || IMAGES.zombie, flash: FLASH_IMAGES.zombie };
+}
+
 function drawZombie(z) {
   const p = project(z.x, z.y);
   if (!p) return;
   const s = p.s;
-  const key = z.boss ? 'boss' : 'zombie';
-  const height = z.r * (z.boss ? 2.9 : 3.3) * s;
+  const def = z.boss ? null : ZOMBIE_TYPES[z.type];
+  const { image, flash } = zombieImages(z);
+  const height = z.r * (z.boss ? 2.9 : def.tall) * s;
   ctx.globalAlpha = fadeFor(s);
   drawShadow(p.x, p.y, z.r * 1.1 * s);
-  if (IMAGES[key]) {
-    drawStanding(IMAGES[key], p.x, p.y + z.r * 0.2 * s, height);
-    if (z.flash > 0 && FLASH_IMAGES[key]) { // 맞는 순간 하얀 실루엣을 덮어 그린다
+  if (image) {
+    drawStanding(image, p.x, p.y + z.r * 0.2 * s, height);
+    if (z.flash > 0 && flash) { // 맞는 순간 하얀 실루엣을 덮어 그린다
       ctx.globalAlpha = fadeFor(s) * 0.8;
-      drawStanding(FLASH_IMAGES[key], p.x, p.y + z.r * 0.2 * s, height);
+      drawStanding(flash, p.x, p.y + z.r * 0.2 * s, height);
       ctx.globalAlpha = fadeFor(s);
     }
   } else {
-    ctx.fillStyle = z.boss ? '#7d2bd1' : '#6fbf4a';
+    ctx.fillStyle = z.boss ? '#7d2bd1' : def.colors[0];
     ctx.beginPath();
     ctx.arc(p.x, p.y - z.r * s, z.r * s, 0, Math.PI * 2);
     ctx.fill();
@@ -263,61 +273,137 @@ function drawZombie(z) {
   // 체력바
   if (z.boss ? z.engaged : z.maxHp > 1) {
     const w = z.r * 2 * s;
-    const top = p.y - (IMAGES[key] ? height : z.r * 2 * s) - 9 * s;
+    const top = p.y - (image ? height : z.r * 2 * s) - 9 * s;
     const barH = Math.max(2, 5 * s);
     ctx.fillStyle = '#000';
     ctx.fillRect(p.x - w / 2, top, w, barH);
     ctx.fillStyle = '#ff4d4d';
-    ctx.fillRect(p.x - w / 2, top, w * (z.hp / z.maxHp), barH);
+    ctx.fillRect(p.x - w / 2, top, w * Math.max(0, z.hp / z.maxHp), barH);
     // 보스는 남은 체력을 숫자로도 보여 준다
     if (z.boss) drawLabel(String(Math.ceil(z.hp)), p.x, top - 12 * s, 18 * s, '#ffffff');
   }
   ctx.globalAlpha = 1;
 }
 
-// 석상: statue.png 가 있으면 그 그림을, 없으면 코드로 돌 조각상을 그린다
-function drawStatue(st) {
-  const p = project(st.x, st.y);
+// 오브젝트(석상, 드럼통, 상자): 같은 이름의 그림 파일이 있으면 그 그림을, 없으면 코드로 그린다
+const PROP_HEIGHTS = { statue: 84, barrel: 54, crate: 50 };
+const PROP_LABEL_COLORS = { statue: '#ffd34d', barrel: '#ff8a3d', crate: '#7df9ff' };
+
+function drawProp(pr) {
+  const p = project(pr.x, pr.y);
   if (!p) return;
   const s = p.s;
-  const height = 84 * s;
+  const height = PROP_HEIGHTS[pr.kind] * s;
+  const image = IMAGES[pr.kind];
   ctx.globalAlpha = fadeFor(s);
-  drawShadow(p.x, p.y, st.r * 1.2 * s);
-  if (IMAGES.statue) {
-    drawStanding(IMAGES.statue, p.x, p.y + 4 * s, height);
+  drawShadow(p.x, p.y, pr.r * 1.2 * s);
+  if (image) {
+    drawStanding(image, p.x, p.y + 4 * s, height);
+  } else if (pr.kind === 'statue') {
+    drawStatueShape(p.x, p.y, s);
+  } else if (pr.kind === 'barrel') {
+    drawBarrelShape(p.x, p.y, s);
   } else {
-    const u = s; // 1 단위 = 분대 위치에서 1픽셀
-    ctx.fillStyle = '#6f7883';                                   // 받침대
-    ctx.fillRect(p.x - 22 * u, p.y - 22 * u, 44 * u, 22 * u);
-    ctx.fillStyle = '#aab3bd';
-    ctx.fillRect(p.x - 24 * u, p.y - 26 * u, 48 * u, 6 * u);
-    ctx.fillStyle = '#8b949e';                                   // 몸통
-    ctx.beginPath();
-    ctx.moveTo(p.x - 17 * u, p.y - 26 * u);
-    ctx.lineTo(p.x - 12 * u, p.y - 58 * u);
-    ctx.lineTo(p.x + 12 * u, p.y - 58 * u);
-    ctx.lineTo(p.x + 17 * u, p.y - 26 * u);
-    ctx.fill();
-    ctx.fillStyle = '#aab3bd';                                   // 머리
-    ctx.beginPath();
-    ctx.arc(p.x, p.y - 68 * u, 11 * u, 0, Math.PI * 2);
-    ctx.fill();
-    ctx.fillStyle = 'rgba(0,0,0,0.18)';                          // 오른쪽 절반을 어둡게 → 입체감
-    ctx.fillRect(p.x, p.y - 80 * u, 24 * u, 80 * u);
+    drawCrateShape(p.x, p.y, s);
   }
-  if (st.flash > 0) { // 맞는 순간 하얗게 번쩍
-    if (FLASH_IMAGES.statue) {
+  if (pr.flash > 0) { // 맞는 순간 하얗게 번쩍
+    if (image && FLASH_IMAGES[pr.kind]) {
       ctx.globalAlpha = fadeFor(s) * 0.8;
-      drawStanding(FLASH_IMAGES.statue, p.x, p.y + 4 * s, height);
+      drawStanding(FLASH_IMAGES[pr.kind], p.x, p.y + 4 * s, height);
       ctx.globalAlpha = fadeFor(s);
     } else {
       ctx.fillStyle = 'rgba(255,255,255,0.55)';
-      ctx.fillRect(p.x - 24 * s, p.y - height, 48 * s, height);
+      ctx.fillRect(p.x - pr.r * s, p.y - height, pr.r * 2 * s, height);
     }
   }
-  // 남은 체력과 "부수면 총이 강해진다"는 표시
-  drawLabel('총 UP', p.x, p.y - height - 30 * s, 15 * s, '#ffd34d');
-  drawLabel(String(Math.ceil(st.hp)), p.x, p.y - height - 12 * s, 22 * s, '#ffffff');
+  // 무엇을 주는지와 남은 체력
+  drawLabel(PROP_TYPES[pr.kind].label, p.x, p.y - height - 30 * s, 15 * s, PROP_LABEL_COLORS[pr.kind]);
+  drawLabel(String(Math.ceil(pr.hp)), p.x, p.y - height - 12 * s, 22 * s, '#ffffff');
+  ctx.globalAlpha = 1;
+}
+
+// 아래 세 함수는 (x, y) 를 발밑으로 해서 도형으로 그린다. u = 크기 배율
+function drawStatueShape(x, y, u) {
+  ctx.fillStyle = '#6f7883';                                 // 받침대
+  ctx.fillRect(x - 22 * u, y - 22 * u, 44 * u, 22 * u);
+  ctx.fillStyle = '#aab3bd';
+  ctx.fillRect(x - 24 * u, y - 26 * u, 48 * u, 6 * u);
+  ctx.fillStyle = '#8b949e';                                 // 몸통
+  ctx.beginPath();
+  ctx.moveTo(x - 17 * u, y - 26 * u);
+  ctx.lineTo(x - 12 * u, y - 58 * u);
+  ctx.lineTo(x + 12 * u, y - 58 * u);
+  ctx.lineTo(x + 17 * u, y - 26 * u);
+  ctx.fill();
+  ctx.fillStyle = '#aab3bd';                                 // 머리
+  ctx.beginPath();
+  ctx.arc(x, y - 68 * u, 11 * u, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.fillStyle = 'rgba(0,0,0,0.18)';                        // 오른쪽 절반을 어둡게 → 입체감
+  ctx.fillRect(x, y - 80 * u, 24 * u, 80 * u);
+}
+
+function drawBarrelShape(x, y, u) {
+  const w = 17 * u, h = 48 * u;                              // 반지름, 높이
+  ctx.fillStyle = '#d6322c';                                 // 빨간 몸통
+  ctx.fillRect(x - w, y - h, w * 2, h);
+  ctx.beginPath();
+  ctx.ellipse(x, y, w, w * 0.35, 0, 0, Math.PI * 2);        // 둥근 바닥
+  ctx.fill();
+  ctx.fillStyle = '#ffd34d';                                 // 노란 경고 띠
+  ctx.fillRect(x - w, y - h * 0.62, w * 2, h * 0.2);
+  ctx.fillStyle = '#8f1f1b';                                 // 테두리 줄
+  ctx.fillRect(x - w, y - h * 0.86, w * 2, 2.5 * u);
+  ctx.fillRect(x - w, y - h * 0.2, w * 2, 2.5 * u);
+  ctx.fillStyle = 'rgba(0,0,0,0.2)';                         // 오른쪽을 어둡게 → 둥근 느낌
+  ctx.fillRect(x + w * 0.3, y - h, w * 0.7, h);
+  ctx.fillStyle = '#f0605a';                                 // 윗면
+  ctx.beginPath();
+  ctx.ellipse(x, y - h, w, w * 0.35, 0, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+function drawCrateShape(x, y, u) {
+  const w = 21 * u, h = 40 * u;
+  ctx.fillStyle = '#b98a52';                                 // 나무 상자 앞면
+  ctx.fillRect(x - w, y - h, w * 2, h);
+  ctx.fillStyle = '#d9b382';                                 // 윗면 (살짝 보인다)
+  ctx.beginPath();
+  ctx.moveTo(x - w, y - h);
+  ctx.lineTo(x - w * 0.8, y - h - 8 * u);
+  ctx.lineTo(x + w * 0.8, y - h - 8 * u);
+  ctx.lineTo(x + w, y - h);
+  ctx.fill();
+  ctx.strokeStyle = '#8c6239';                               // 테두리와 X 자 판자
+  ctx.lineWidth = Math.max(1, 3 * u);
+  ctx.strokeRect(x - w + 1.5 * u, y - h + 1.5 * u, w * 2 - 3 * u, h - 3 * u);
+  ctx.beginPath();
+  ctx.moveTo(x - w, y - h); ctx.lineTo(x + w, y);
+  ctx.moveTo(x + w, y - h); ctx.lineTo(x - w, y);
+  ctx.stroke();
+  ctx.fillStyle = '#7df9ff';                                 // 가운데 표식
+  ctx.beginPath();
+  ctx.arc(x, y - h / 2, 7 * u, 0, Math.PI * 2);
+  ctx.fill();
+}
+
+// 드럼통 폭발: 땅 위로 둥글게 퍼지는 화염
+function drawBlasts() {
+  for (const bl of blasts) {
+    const p = project(bl.x, bl.y);
+    if (!p) continue;
+    const t = 1 - bl.life / bl.maxLife;          // 0 → 1 로 진행
+    const rx = bl.radius * p.s * (0.3 + 0.7 * t);
+    ctx.globalAlpha = (1 - t) * 0.75;
+    ctx.fillStyle = '#ff8a3d';
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y, rx, rx * 0.4, 0, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#fff3b0';
+    ctx.beginPath();
+    ctx.ellipse(p.x, p.y - 10 * p.s, rx * 0.5, rx * 0.5 * (1 - t * 0.5), 0, 0, Math.PI * 2);
+    ctx.fill();
+  }
   ctx.globalAlpha = 1;
 }
 
@@ -383,6 +469,12 @@ function drawHud() {
   ctx.textAlign = 'center';
   ctx.fillStyle = BULLET_COLORS[weaponLevel - 1];
   ctx.fillText(`총 Lv.${weaponLevel}`, W / 2, 27);
+  // 상자의 '연사 2배'가 켜져 있으면 남은 시간을 막대로 보여 준다
+  if (rapidFire > 0) {
+    const w = 120 * (rapidFire / CONFIG.rapidFireSeconds);
+    ctx.fillStyle = '#7df9ff';
+    ctx.fillRect(W / 2 - w / 2, 34, w, 4);
+  }
   ctx.textAlign = 'right';
   ctx.fillStyle = '#fff';
   ctx.fillText(`병사 ${squad.count}`, W - 12, 27);

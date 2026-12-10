@@ -21,7 +21,8 @@ python3 -m http.server 8000
 ```
 gate-squad/
 ├── index.html          # 웹페이지 (캔버스 하나)
-├── src/game.js         # 게임 규칙과 그리기 (주석 많음)
+├── src/game.js         # 게임 규칙: 설정값, 스테이지, 좀비, 충돌 (주석 많음)
+├── src/render.js       # 화면 그리기 (원근 카메라)
 ├── src/sound.js        # 효과음 (소리 파일 없이 코드로 만든다)
 ├── assets/
 │   ├── images/         # 일러스트 — 필요한 목록은 assets/images/README.md
