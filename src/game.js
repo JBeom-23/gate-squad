@@ -36,8 +36,11 @@ const CONFIG = {
   startSoldiers: 5,        // 시작 병사 수
   zombieMinExtraSpeed: 15, // 좀비마다 다가오는 속도가 다르다 (가장 느린 좀비)
   zombieMaxExtraSpeed: 70, //                               (가장 빠른 좀비)
-  zombieSway: 45,          // 좀비가 좌우로 비틀거리는 최대 폭
+  zombieSway: 14,          // 좀비가 좌우로 비틀거리는 최대 폭 (크게 하면 많이 흔들린다)
   bossExtraSpeed: 10,      // 보스가 도로보다 더 빨리 다가오는 속도
+  bossFightY: 230,         // 보스가 여기까지 오면 '보스전' 시작: 천천히 다가온다
+  bossFightSpeed: 28,      // 보스전 중 보스가 다가오는 속도 (작을수록 싸울 시간이 길다)
+  bossFightSeconds: 6,     // 보스 체력 = 기본 체력 + (분대 화력 × 이 시간). 크게 하면 보스가 오래 버틴다
   spawnAhead: 900,         // 이만큼 먼 곳에서 미리 등장시킨다 (멀리서 다가오는 게 보이도록)
   soldierGap: 17,          // 병사 사이 가로 간격
   maxDrawnSoldiers: 60,    // 화면에 그리는 병사 최대 수 (성능용)
@@ -162,7 +165,7 @@ function makeZombie(hp, ahead, spread) {
     boss: false,
     extraSpeed,
     swayAmp: Math.random() * CONFIG.zombieSway,   // 좌우로 얼마나 크게
-    swaySpeed: 0.8 + Math.random() * 1.6,         // 얼마나 빨리
+    swaySpeed: 0.5 + Math.random() * 0.8,         // 얼마나 빨리
     swayPhase: Math.random() * Math.PI * 2,       // 어느 타이밍에
   };
 }
@@ -179,7 +182,7 @@ function spawnEvent(ev, ahead) {
     statues.push({ x: W / 2 + side * 75, y: -60 - ahead, r: 24, hp: ev.hp, maxHp: ev.hp, flash: 0 });
   } else if (ev.type === 'boss') {
     const bossAhead = ahead * (CONFIG.scrollSpeed + CONFIG.bossExtraSpeed) / CONFIG.scrollSpeed;
-    zombies.push({ x: W / 2, y: -80 - bossAhead, r: 48, hp: ev.hp, maxHp: ev.hp, boss: true, extraSpeed: CONFIG.bossExtraSpeed });
+    zombies.push({ x: W / 2, y: -80 - bossAhead, r: 48, hp: ev.hp, maxHp: ev.hp, baseHp: ev.hp, boss: true, engaged: false, extraSpeed: CONFIG.bossExtraSpeed });
   }
 }
 
@@ -252,11 +255,9 @@ function update(dt) {
 
   // 사격: 병사가 많을수록 더 자주, 더 세게 쏜다
   fireTimer -= dt;
-  // 총 레벨이 오르면 한 발이 더 세지고, 조금 더 빨리 쏜다
-  const shotsPerSecond = (6 + Math.min(squad.count, 40) * 0.6) * (1 + 0.15 * (weaponLevel - 1));
-  const damage = weaponLevel + Math.floor(squad.count / 40);
+  const damage = bulletDamage();
   while (fireTimer <= 0) {
-    fireTimer += 1 / shotsPerSecond;
+    fireTimer += 1 / shotsPerSecond();
     const spread = squadWidth() / 2;
     bullets.push({ x: squad.x + (Math.random() * 2 - 1) * spread, y: CONFIG.squadY - 20, damage });
   }
@@ -309,7 +310,20 @@ function update(dt) {
 
   // 좀비 이동 & 충돌
   for (const z of zombies) {
-    z.y += (CONFIG.scrollSpeed + z.extraSpeed) * dt;
+    if (z.boss) {
+      // 사정거리에 들어오는 순간, 지금 분대 화력에 맞춰 보스 체력을 정한다.
+      // (병사를 아무리 많이 모아도 보스가 순식간에 죽지 않게)
+      if (!z.engaged && z.y >= -70) {
+        z.engaged = true;
+        z.maxHp = Math.round(z.baseHp + shotsPerSecond() * bulletDamage() * CONFIG.bossFightSeconds);
+        z.hp = z.maxHp;
+      }
+      // 가까이 오면 천천히 다가오며 싸운다
+      const fighting = z.y >= CONFIG.bossFightY;
+      z.y += (fighting ? CONFIG.bossFightSpeed : CONFIG.scrollSpeed + z.extraSpeed) * dt;
+    } else {
+      z.y += (CONFIG.scrollSpeed + z.extraSpeed) * dt;
+    }
     if (!z.boss) {
       // 좌우로 비틀거리며 다가온다 (도로 밖으로는 나가지 않게)
       const sway = Math.sin(time * z.swaySpeed + z.swayPhase) * z.swayAmp;
@@ -357,6 +371,14 @@ function update(dt) {
     squad.count = 0;
     state = 'lose';
   }
+}
+
+// 분대 화력: 병사가 많을수록, 총 레벨이 높을수록 더 자주, 더 세게 쏜다
+function shotsPerSecond() {
+  return (6 + Math.min(squad.count, 40) * 0.6) * (1 + 0.15 * (weaponLevel - 1));
+}
+function bulletDamage() {
+  return weaponLevel + Math.floor(squad.count / 40);
 }
 
 function addText(text, x, y, color) {
@@ -589,7 +611,7 @@ function drawZombie(z) {
     ctx.fill();
   }
   // 체력바
-  if (z.boss || z.maxHp > 1) {
+  if (z.boss ? z.engaged : z.maxHp > 1) {
     const w = z.r * 2 * s;
     const top = p.y - (IMAGES[key] ? height : z.r * 2 * s) - 9 * s;
     const barH = Math.max(2, 5 * s);
@@ -710,7 +732,7 @@ function drawHud() {
   ctx.fillText(`병사 ${squad.count}`, W - 12, 27);
 
   // 보스가 등장하면 화면 위쪽에 큰 체력바와 남은 체력 숫자를 보여 준다
-  const boss = zombies.find((z) => z.boss);
+  const boss = zombies.find((z) => z.boss && z.engaged);
   if (boss) {
     const x = 16, y = 48, w = W - 32, h = 22;
     const ratio = Math.max(0, boss.hp / boss.maxHp);
