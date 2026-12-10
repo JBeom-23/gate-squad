@@ -34,11 +34,15 @@ const CONFIG = {
   squadMoveSpeed: 420,     // 키보드로 움직일 때 속도
   bulletSpeed: 560,        // 총알 속도
   startSoldiers: 5,        // 시작 병사 수
-  zombieExtraSpeed: 35,    // 좀비가 도로보다 더 빨리 다가오는 속도
+  zombieMinExtraSpeed: 15, // 좀비마다 다가오는 속도가 다르다 (가장 느린 좀비)
+  zombieMaxExtraSpeed: 70, //                               (가장 빠른 좀비)
+  zombieSway: 45,          // 좀비가 좌우로 비틀거리는 최대 폭
   bossExtraSpeed: 10,      // 보스가 도로보다 더 빨리 다가오는 속도
   spawnAhead: 900,         // 이만큼 먼 곳에서 미리 등장시킨다 (멀리서 다가오는 게 보이도록)
   soldierGap: 17,          // 병사 사이 가로 간격
   maxDrawnSoldiers: 60,    // 화면에 그리는 병사 최대 수 (성능용)
+  maxWeaponLevel: 5,       // 총 최대 레벨
+  statueCrashLoss: 3,      // 석상을 못 부수고 부딪히면 잃는 병사 수
 };
 
 // ---------------------------------------------------------------
@@ -51,6 +55,7 @@ const IMAGE_FILES = {
   zombie: 'assets/images/zombie.png',
   boss: 'assets/images/boss.png',
   road: 'assets/images/road.png',
+  statue: 'assets/images/statue.png',
 };
 const IMAGES = {};
 for (const [name, src] of Object.entries(IMAGE_FILES)) {
@@ -64,19 +69,24 @@ for (const [name, src] of Object.entries(IMAGE_FILES)) {
 // ---------------------------------------------------------------
 let state = 'ready';   // 'ready' | 'playing' | 'win' | 'lose'
 let stage = 1;
-let squad, zombies, bullets, gates, texts, events, distance, fireTimer, roadOffset, shake;
+let squad, zombies, bullets, gates, statues, texts, events, distance, fireTimer, roadOffset, shake;
+let weaponLevel, time, strayTimer;
 
 function resetStage() {
   squad = { x: W / 2, targetX: W / 2, count: CONFIG.startSoldiers };
   zombies = [];
   bullets = [];
   gates = [];
+  statues = [];    // 부수면 총이 강해지는 석상
   texts = [];      // "+10" 같은 떠오르는 글자
   events = buildStage(stage);
   distance = 0;
   fireTimer = 0;
   roadOffset = 0;
   shake = 0;
+  weaponLevel = 1; // 총 레벨 (스테이지마다 1부터 다시 시작)
+  time = 0;        // 스테이지 시작 후 흐른 시간 (초)
+  strayTimer = 2;  // 다음 '떠돌이 좀비'가 나올 때까지 남은 시간
 }
 
 // ---------------------------------------------------------------
@@ -91,6 +101,8 @@ function buildStage(stageNum) {
     list.push({ at: d, type: 'gates' });
     d += 320;
     list.push({ at: d, type: 'wave', amount: 5 + i * 2 + stageNum * 3, hp: 1 + Math.floor((i + stageNum) / 2) });
+    // 두 라운드마다 석상 하나 (좀비 무리와 다음 게이트 사이)
+    if (i % 2 === 0) list.push({ at: d + 210, type: 'statue', hp: 12 + i * 5 + stageNum * 6 });
     d += 420;
   }
   list.push({ at: d + 150, type: 'boss', hp: 120 + stageNum * 120 });
@@ -134,28 +146,40 @@ function isGoodGate(gate) {
   return gate.op === '+' || gate.op === '×';
 }
 
-// ahead: 원래 등장 지점보다 얼마나 더 먼 곳에 만들지.
-// 좀비는 도로보다 빨리 다가오므로 그만큼 더 멀리 놓아야 도착 시간이 변하지 않는다.
+// 좀비 한 마리 만들기. 좀비마다 속도와 비틀거림이 달라서 제각각 다가온다.
+// ahead: 원래 등장 지점보다 얼마나 더 먼 곳에 만들지 (빠른 좀비일수록 더 멀리 놓아야 도착 시간이 같다)
+function makeZombie(hp, ahead, spread) {
+  const extraSpeed = randInt(CONFIG.zombieMinExtraSpeed, CONFIG.zombieMaxExtraSpeed);
+  const speedRatio = (CONFIG.scrollSpeed + extraSpeed) / CONFIG.scrollSpeed;
+  const baseX = randInt(CONFIG.roadLeft + 20, CONFIG.roadRight - 20);
+  return {
+    x: baseX,
+    baseX,                                   // 비틀거림의 중심 위치
+    y: -20 - Math.random() * spread - ahead * speedRatio,
+    r: 16,
+    hp,
+    maxHp: hp,
+    boss: false,
+    extraSpeed,
+    swayAmp: Math.random() * CONFIG.zombieSway,   // 좌우로 얼마나 크게
+    swaySpeed: 0.8 + Math.random() * 1.6,         // 얼마나 빨리
+    swayPhase: Math.random() * Math.PI * 2,       // 어느 타이밍에
+  };
+}
+
 function spawnEvent(ev, ahead) {
-  const zombieAhead = ahead * (CONFIG.scrollSpeed + CONFIG.zombieExtraSpeed) / CONFIG.scrollSpeed;
-  const bossAhead = ahead * (CONFIG.scrollSpeed + CONFIG.bossExtraSpeed) / CONFIG.scrollSpeed;
   if (ev.type === 'gates') {
     const pair = makeGatePair();
     pair.y -= ahead;
     gates.push(pair);
   } else if (ev.type === 'wave') {
-    for (let i = 0; i < ev.amount; i++) {
-      zombies.push({
-        x: randInt(CONFIG.roadLeft + 15, CONFIG.roadRight - 15),
-        y: -20 - Math.random() * 260 - zombieAhead,
-        r: 16,
-        hp: ev.hp,
-        maxHp: ev.hp,
-        boss: false,
-      });
-    }
+    for (let i = 0; i < ev.amount; i++) zombies.push(makeZombie(ev.hp, ahead, 380));
+  } else if (ev.type === 'statue') {
+    const side = Math.random() < 0.5 ? -1 : 1; // 왼쪽 차선 또는 오른쪽 차선
+    statues.push({ x: W / 2 + side * 75, y: -60 - ahead, r: 24, hp: ev.hp, maxHp: ev.hp, flash: 0 });
   } else if (ev.type === 'boss') {
-    zombies.push({ x: W / 2, y: -80 - bossAhead, r: 48, hp: ev.hp, maxHp: ev.hp, boss: true });
+    const bossAhead = ahead * (CONFIG.scrollSpeed + CONFIG.bossExtraSpeed) / CONFIG.scrollSpeed;
+    zombies.push({ x: W / 2, y: -80 - bossAhead, r: 48, hp: ev.hp, maxHp: ev.hp, boss: true, extraSpeed: CONFIG.bossExtraSpeed });
   }
 }
 
@@ -202,6 +226,7 @@ function update(dt) {
 
   const fall = CONFIG.scrollSpeed * dt;
   distance += fall;
+  time += dt;
   roadOffset = (roadOffset + fall) % 80;
   shake = Math.max(0, shake - dt * 20);
 
@@ -209,6 +234,13 @@ function update(dt) {
   while (events.length && events[0].at - CONFIG.spawnAhead <= distance) {
     const ev = events.shift();
     spawnEvent(ev, ev.at - distance);
+  }
+
+  // 무리와 별개로, 가끔 한 마리씩 랜덤한 때에 나타나는 '떠돌이 좀비' (보스 등장 전까지)
+  strayTimer -= dt;
+  if (strayTimer <= 0 && events.length > 0) {
+    strayTimer = 0.7 + Math.random() * 1.8;
+    zombies.push(makeZombie(1 + Math.floor(stage / 2), CONFIG.spawnAhead, 0));
   }
 
   // 분대 이동 (키보드 우선, 아니면 마우스/터치 위치로 부드럽게 따라감)
@@ -220,8 +252,9 @@ function update(dt) {
 
   // 사격: 병사가 많을수록 더 자주, 더 세게 쏜다
   fireTimer -= dt;
-  const shotsPerSecond = 6 + Math.min(squad.count, 40) * 0.6;
-  const damage = 1 + Math.floor(squad.count / 40);
+  // 총 레벨이 오르면 한 발이 더 세지고, 조금 더 빨리 쏜다
+  const shotsPerSecond = (6 + Math.min(squad.count, 40) * 0.6) * (1 + 0.15 * (weaponLevel - 1));
+  const damage = weaponLevel + Math.floor(squad.count / 40);
   while (fireTimer <= 0) {
     fireTimer += 1 / shotsPerSecond;
     const spread = squadWidth() / 2;
@@ -244,9 +277,44 @@ function update(dt) {
     }
   }
 
+  // 석상: 도로와 함께 다가온다. 총으로 부수면 총 업그레이드, 못 부수고 부딪히면 병사를 잃는다
+  for (const st of statues) {
+    st.y += fall;
+    st.flash = Math.max(0, st.flash - dt);
+    for (const b of bullets) {
+      if (b.dead) continue;
+      const dx = b.x - st.x, dy = b.y - st.y;
+      if (dx * dx + dy * dy < st.r * st.r) {
+        b.dead = true;
+        st.hp -= b.damage;
+        st.flash = 0.08; // 맞으면 잠깐 하얗게 번쩍
+      }
+    }
+    if (st.hp <= 0) {
+      st.gone = true;
+      if (weaponLevel < CONFIG.maxWeaponLevel) {
+        weaponLevel += 1;
+        addText(`총 Lv.${weaponLevel}!`, st.x, st.y, '#ffd34d');
+      } else {
+        squad.count += 5; // 이미 최대 레벨이면 병사를 대신 준다
+        addText('+5', st.x, st.y, '#5dff8a');
+      }
+    } else if (st.y + st.r > CONFIG.squadY - 15 && Math.abs(st.x - squad.x) < squadWidth() / 2 + st.r) {
+      st.gone = true;
+      squad.count -= CONFIG.statueCrashLoss;
+      addText(`-${CONFIG.statueCrashLoss}`, squad.x, CONFIG.squadY - 50, '#ff6b6b');
+      shake = 6;
+    }
+  }
+
   // 좀비 이동 & 충돌
   for (const z of zombies) {
-    z.y += (CONFIG.scrollSpeed + (z.boss ? CONFIG.bossExtraSpeed : CONFIG.zombieExtraSpeed)) * dt;
+    z.y += (CONFIG.scrollSpeed + z.extraSpeed) * dt;
+    if (!z.boss) {
+      // 좌우로 비틀거리며 다가온다 (도로 밖으로는 나가지 않게)
+      const sway = Math.sin(time * z.swaySpeed + z.swayPhase) * z.swayAmp;
+      z.x = Math.max(CONFIG.roadLeft + 12, Math.min(CONFIG.roadRight - 12, z.baseX + sway));
+    }
 
     // 총알에 맞았나?
     for (const b of bullets) {
@@ -281,6 +349,7 @@ function update(dt) {
   bullets = bullets.filter((b) => !b.dead && b.y > -20);
   zombies = zombies.filter((z) => z.hp > 0 && z.y < H + 60);
   gates = gates.filter((g) => g.y < H + 60);
+  statues = statues.filter((st) => !st.gone && st.y < H + 60);
   for (const t of texts) { t.y -= 40 * dt; t.life -= dt; }
   texts = texts.filter((t) => t.life > 0);
 
@@ -341,6 +410,7 @@ function draw() {
   const items = [];
   for (const g of gates) items.push({ y: g.y, draw: () => drawGatePair(g) });
   for (const z of zombies) items.push({ y: z.y, draw: () => drawZombie(z) });
+  for (const st of statues) items.push({ y: st.y, draw: () => drawStatue(st) });
   for (const b of bullets) items.push({ y: b.y, draw: () => drawBullet(b) });
   addLampPosts(items);
   addSoldiers(items);
@@ -527,17 +597,60 @@ function drawZombie(z) {
     ctx.fillRect(p.x - w / 2, top, w, barH);
     ctx.fillStyle = '#ff4d4d';
     ctx.fillRect(p.x - w / 2, top, w * (z.hp / z.maxHp), barH);
+    // 보스는 남은 체력을 숫자로도 보여 준다
+    if (z.boss) drawLabel(String(Math.ceil(z.hp)), p.x, top - 12 * s, 18 * s, '#ffffff');
   }
   ctx.globalAlpha = 1;
 }
 
+// 석상: statue.png 가 있으면 그 그림을, 없으면 코드로 돌 조각상을 그린다
+function drawStatue(st) {
+  const p = project(st.x, st.y);
+  if (!p) return;
+  const s = p.s;
+  const height = 84 * s;
+  ctx.globalAlpha = fadeFor(s);
+  drawShadow(p.x, p.y, st.r * 1.2 * s);
+  if (IMAGES.statue) {
+    drawStanding(IMAGES.statue, p.x, p.y + 4 * s, height);
+  } else {
+    const u = s; // 1 단위 = 분대 위치에서 1픽셀
+    ctx.fillStyle = '#6f7883';                                   // 받침대
+    ctx.fillRect(p.x - 22 * u, p.y - 22 * u, 44 * u, 22 * u);
+    ctx.fillStyle = '#aab3bd';
+    ctx.fillRect(p.x - 24 * u, p.y - 26 * u, 48 * u, 6 * u);
+    ctx.fillStyle = '#8b949e';                                   // 몸통
+    ctx.beginPath();
+    ctx.moveTo(p.x - 17 * u, p.y - 26 * u);
+    ctx.lineTo(p.x - 12 * u, p.y - 58 * u);
+    ctx.lineTo(p.x + 12 * u, p.y - 58 * u);
+    ctx.lineTo(p.x + 17 * u, p.y - 26 * u);
+    ctx.fill();
+    ctx.fillStyle = '#aab3bd';                                   // 머리
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - 68 * u, 11 * u, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = 'rgba(0,0,0,0.18)';                          // 오른쪽 절반을 어둡게 → 입체감
+    ctx.fillRect(p.x, p.y - 80 * u, 24 * u, 80 * u);
+  }
+  if (st.flash > 0) { // 맞는 순간 하얗게 번쩍
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(p.x - 24 * s, p.y - height, 48 * s, height);
+  }
+  // 남은 체력과 "부수면 총이 강해진다"는 표시
+  drawLabel('총 UP', p.x, p.y - height - 30 * s, 15 * s, '#ffd34d');
+  drawLabel(String(Math.ceil(st.hp)), p.x, p.y - height - 12 * s, 22 * s, '#ffffff');
+  ctx.globalAlpha = 1;
+}
+
+const BULLET_COLORS = ['#ffe680', '#ffae42', '#7df9ff', '#c9a0ff', '#ff7ad9'];
 function drawBullet(b) {
   const head = project(b.x, b.y), tail = project(b.x, b.y + 24);
   if (!head || !tail) return;
   const lift = 26; // 총구 높이만큼 땅에서 띄운다
-  ctx.strokeStyle = '#ffe680';
+  ctx.strokeStyle = BULLET_COLORS[weaponLevel - 1] || BULLET_COLORS[0]; // 총 레벨마다 색이 다르다
   ctx.lineCap = 'round';
-  ctx.lineWidth = Math.max(1.2, 3.5 * head.s);
+  ctx.lineWidth = Math.max(1.2, (3 + weaponLevel * 0.7) * head.s);
   ctx.beginPath();
   ctx.moveTo(tail.x, tail.y - lift * tail.s);
   ctx.lineTo(head.x, head.y - lift * head.s);
@@ -589,8 +702,26 @@ function drawHud() {
   ctx.font = 'bold 18px sans-serif';
   ctx.fillStyle = '#fff';
   ctx.fillText(`STAGE ${stage}`, 12, 27);
+  ctx.textAlign = 'center';
+  ctx.fillStyle = BULLET_COLORS[weaponLevel - 1];
+  ctx.fillText(`총 Lv.${weaponLevel}`, W / 2, 27);
   ctx.textAlign = 'right';
+  ctx.fillStyle = '#fff';
   ctx.fillText(`병사 ${squad.count}`, W - 12, 27);
+
+  // 보스가 등장하면 화면 위쪽에 큰 체력바와 남은 체력 숫자를 보여 준다
+  const boss = zombies.find((z) => z.boss);
+  if (boss) {
+    const x = 16, y = 48, w = W - 32, h = 22;
+    const ratio = Math.max(0, boss.hp / boss.maxHp);
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(x - 2, y - 2, w + 4, h + 4);
+    ctx.fillStyle = '#4a1111';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = ratio > 0.3 ? '#e53935' : '#ff7043'; // 얼마 안 남으면 색이 바뀐다
+    ctx.fillRect(x, y, w * ratio, h);
+    drawLabel(`BOSS  ${Math.ceil(Math.max(0, boss.hp))} / ${boss.maxHp}`, W / 2, y + h / 2 + 1, 14, '#ffffff');
+  }
 }
 
 function drawOverlay(title, sub) {
