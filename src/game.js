@@ -1,5 +1,5 @@
 // =============================================================
-//  Gate Squad — 게이트 러너 슈팅 게임 (v0.3, 원근 카메라)
+//  Gate Squad — 게이트 러너 슈팅 게임 (v0.5, 원근 카메라 + 손맛 효과)
 //
 //  게임 규칙
 //   - 좌우로 움직여 분대(병사 무리)를 조종한다.
@@ -16,6 +16,8 @@
 //   6. update: 매 프레임 게임 규칙 계산
 //   7. draw:   매 프레임 화면 그리기 (원근 카메라로 3D 느낌)
 //   8. 게임 루프
+//
+//  효과음은 src/sound.js 에 따로 있다 (sfx.shoot() 처럼 부른다).
 // =============================================================
 
 const canvas = document.getElementById('game');
@@ -61,10 +63,26 @@ const IMAGE_FILES = {
   statue: 'assets/images/statue.png',
 };
 const IMAGES = {};
+const FLASH_IMAGES = {}; // 같은 그림의 '하얀 실루엣' — 총에 맞는 순간 덮어 그려서 번쩍이게 한다
 for (const [name, src] of Object.entries(IMAGE_FILES)) {
   const img = new Image();
-  img.onload = () => { IMAGES[name] = img; };
+  img.onload = () => {
+    IMAGES[name] = img;
+    if (name !== 'road') FLASH_IMAGES[name] = makeWhiteCopy(img);
+  };
   img.src = src;
+}
+
+function makeWhiteCopy(img) {
+  const copy = document.createElement('canvas');
+  copy.width = img.width;
+  copy.height = img.height;
+  const c = copy.getContext('2d');
+  c.drawImage(img, 0, 0);
+  c.globalCompositeOperation = 'source-in'; // 그림이 있는 부분만 흰색으로 칠한다
+  c.fillStyle = '#ffffff';
+  c.fillRect(0, 0, copy.width, copy.height);
+  return copy;
 }
 
 // ---------------------------------------------------------------
@@ -74,6 +92,7 @@ let state = 'ready';   // 'ready' | 'playing' | 'win' | 'lose'
 let stage = 1;
 let squad, zombies, bullets, gates, statues, texts, events, distance, fireTimer, roadOffset, shake;
 let weaponLevel, time, strayTimer;
+let particles, muzzles, countPop, countPopColor, shownCount; // 손맛 효과용
 
 function resetStage() {
   squad = { x: W / 2, targetX: W / 2, count: CONFIG.startSoldiers };
@@ -90,6 +109,11 @@ function resetStage() {
   weaponLevel = 1; // 총 레벨 (스테이지마다 1부터 다시 시작)
   time = 0;        // 스테이지 시작 후 흐른 시간 (초)
   strayTimer = 2;  // 다음 '떠돌이 좀비'가 나올 때까지 남은 시간
+  particles = [];  // 튀는 조각들
+  muzzles = [];    // 총구 불꽃
+  countPop = 0;    // 병사 수 글자가 커지는 정도 (0~1)
+  countPopColor = '#ffffff';
+  shownCount = squad.count;
 }
 
 // ---------------------------------------------------------------
@@ -193,6 +217,7 @@ const keys = {};
 window.addEventListener('keydown', (e) => {
   keys[e.key] = true;
   if (e.key === ' ' || e.key === 'Enter') onTap();
+  if (e.key === 'm' || e.key === 'M') sfx.toggleMute();
 });
 window.addEventListener('keyup', (e) => { keys[e.key] = false; });
 
@@ -200,8 +225,20 @@ function toCanvasX(clientX) {
   const rect = canvas.getBoundingClientRect();
   return ((clientX - rect.left) / rect.width) * W;
 }
+// 왼쪽 아래 소리 버튼의 위치
+const MUTE_BUTTON = { x: 10, y: H - 48, size: 36 };
+
 canvas.addEventListener('pointerdown', (e) => {
-  squad && (squad.targetX = toCanvasX(e.clientX));
+  const rect = canvas.getBoundingClientRect();
+  const x = toCanvasX(e.clientX);
+  const y = ((e.clientY - rect.top) / rect.height) * H;
+  sfx.unlock(); // 브라우저는 화면을 한 번 눌러야 소리를 허락한다
+  const b = MUTE_BUTTON;
+  if (x >= b.x && x <= b.x + b.size && y >= b.y && y <= b.y + b.size) {
+    sfx.toggleMute();
+    return;
+  }
+  squad && (squad.targetX = x);
   onTap();
 });
 canvas.addEventListener('pointermove', (e) => {
@@ -209,6 +246,7 @@ canvas.addEventListener('pointermove', (e) => {
 });
 
 function onTap() {
+  sfx.unlock();
   if (state === 'ready') {
     state = 'playing';
   } else if (state === 'win') {
@@ -231,7 +269,6 @@ function update(dt) {
   distance += fall;
   time += dt;
   roadOffset = (roadOffset + fall) % 80;
-  shake = Math.max(0, shake - dt * 20);
 
   // 이벤트 등장 — 도착할 시점보다 spawnAhead 만큼 일찍, 그만큼 먼 곳에 만든다
   while (events.length && events[0].at - CONFIG.spawnAhead <= distance) {
@@ -259,7 +296,10 @@ function update(dt) {
   while (fireTimer <= 0) {
     fireTimer += 1 / shotsPerSecond();
     const spread = squadWidth() / 2;
-    bullets.push({ x: squad.x + (Math.random() * 2 - 1) * spread, y: CONFIG.squadY - 20, damage });
+    const x = squad.x + (Math.random() * 2 - 1) * spread;
+    bullets.push({ x, y: CONFIG.squadY - 20, damage });
+    if (muzzles.length < 12) muzzles.push({ x, life: 0.06 }); // 총구 불꽃
+    sfx.shoot(weaponLevel);
   }
 
   // 총알 이동
@@ -273,8 +313,13 @@ function update(dt) {
       const chosen = squad.x < W / 2 ? g.left : g.right;
       const before = squad.count;
       squad.count = Math.max(0, applyGate(squad.count, chosen));
-      addText(`${chosen.op}${chosen.value}`, squad.x, CONFIG.squadY - 50, isGoodGate(chosen) ? '#5dff8a' : '#ff6b6b');
-      if (squad.count < before) shake = 6;
+      addText(`${chosen.op}${chosen.value}`, squad.x, CONFIG.squadY - 50, isGoodGate(chosen) ? '#5dff8a' : '#ff6b6b', 46);
+      if (squad.count < before) {
+        shake = 6;
+        sfx.gateBad();
+      } else {
+        sfx.gateGood();
+      }
     }
   }
 
@@ -289,10 +334,15 @@ function update(dt) {
         b.dead = true;
         st.hp -= b.damage;
         st.flash = 0.08; // 맞으면 잠깐 하얗게 번쩍
+        spark(b.x, st.y, 40);
+        sfx.statueHit();
       }
     }
     if (st.hp <= 0) {
       st.gone = true;
+      burst(st.x, st.y, STONE_COLORS, 22, 190, 40); // 돌 조각이 사방으로 튄다
+      shake = Math.max(shake, 5);
+      sfx.upgrade();
       if (weaponLevel < CONFIG.maxWeaponLevel) {
         weaponLevel += 1;
         addText(`총 Lv.${weaponLevel}!`, st.x, st.y, '#ffd34d');
@@ -304,7 +354,9 @@ function update(dt) {
       st.gone = true;
       squad.count -= CONFIG.statueCrashLoss;
       addText(`-${CONFIG.statueCrashLoss}`, squad.x, CONFIG.squadY - 50, '#ff6b6b');
+      burst(st.x, st.y, STONE_COLORS, 14, 150, 40);
       shake = 6;
+      sfx.hurt();
     }
   }
 
@@ -317,6 +369,8 @@ function update(dt) {
         z.engaged = true;
         z.maxHp = Math.round(z.baseHp + shotsPerSecond() * bulletDamage() * CONFIG.bossFightSeconds);
         z.hp = z.maxHp;
+        addText('BOSS!', W / 2, CONFIG.squadY - 160, '#ff6b6b', 52);
+        sfx.bossAppear();
       }
       // 가까이 오면 천천히 다가오며 싸운다
       const fighting = z.y >= CONFIG.bossFightY;
@@ -331,12 +385,16 @@ function update(dt) {
     }
 
     // 총알에 맞았나?
+    z.flash = Math.max(0, (z.flash || 0) - dt);
     for (const b of bullets) {
       if (b.dead) continue;
       const dx = b.x - z.x, dy = b.y - z.y;
       if (dx * dx + dy * dy < z.r * z.r) {
         b.dead = true;
         z.hp -= b.damage;
+        z.flash = 0.09;            // 맞는 순간 하얗게 번쩍
+        if (!z.boss) z.y -= 1.5;   // 살짝 뒤로 밀린다
+        spark(b.x, z.y, z.r * 1.6);
       }
     }
 
@@ -348,6 +406,20 @@ function update(dt) {
         squad.count -= Math.ceil(z.hp);
         z.hp = 0;
         shake = 5;
+        sfx.hurt();
+      }
+    }
+
+    // 쓰러지는 순간: 조각이 튀고 소리가 난다
+    if (z.hp <= 0 && !z.dead) {
+      z.dead = true;
+      if (z.boss) {
+        burst(z.x, z.y, BOSS_COLORS, 70, 330, 70);
+        shake = 18;
+        sfx.bossDown();
+      } else {
+        burst(z.x, z.y, ZOMBIE_COLORS, 9, 150, 22);
+        sfx.zombieDie();
       }
     }
   }
@@ -364,13 +436,89 @@ function update(dt) {
   zombies = zombies.filter((z) => z.hp > 0 && z.y < H + 60);
   gates = gates.filter((g) => g.y < H + 60);
   statues = statues.filter((st) => !st.gone && st.y < H + 60);
-  for (const t of texts) { t.y -= 40 * dt; t.life -= dt; }
-  texts = texts.filter((t) => t.life > 0);
 
   if (squad.count <= 0) {
     squad.count = 0;
     state = 'lose';
+    sfx.gameOver();
   }
+}
+
+// ---------------------------------------------------------------
+// 6-2. 손맛 효과 — 규칙에는 영향이 없고 보는 맛만 더한다.
+//      게임이 끝난 뒤에도 폭발이 이어지도록 update 와 따로 매 프레임 돌린다.
+// ---------------------------------------------------------------
+const ZOMBIE_COLORS = ['#6fbf4a', '#4e8f33', '#8fd45f', '#7a5a8c'];
+const BOSS_COLORS = ['#a46bd6', '#7d2bd1', '#c9a0ff', '#3a3340', '#ffd34d'];
+const STONE_COLORS = ['#aab3bd', '#8b949e', '#6f7883', '#d5dbe1'];
+
+// 조각 여러 개를 (x, y) 에서 사방으로 튀긴다. power: 튀는 세기, height: 시작 높이
+function burst(x, y, colors, amount, power, height) {
+  for (let i = 0; i < amount && particles.length < 320; i++) {
+    const angle = Math.random() * Math.PI * 2;
+    const speed = power * (0.3 + Math.random() * 0.7);
+    particles.push({
+      x, y,
+      h: height * (0.3 + Math.random() * 0.7),   // 땅에서의 높이
+      vx: Math.cos(angle) * speed,
+      vy: Math.sin(angle) * speed * 0.6,
+      vh: power * (0.6 + Math.random() * 0.9),   // 위로 솟는 속도
+      size: 3 + Math.random() * 4,
+      color: colors[Math.floor(Math.random() * colors.length)],
+      life: 0.5 + Math.random() * 0.5,
+      maxLife: 1,
+    });
+  }
+}
+
+// 총알이 맞은 자리에 튀는 작은 불똥
+function spark(x, y, height) {
+  if (particles.length > 260) return;
+  particles.push({
+    x, y,
+    h: height * (0.5 + Math.random() * 0.4),
+    vx: (Math.random() - 0.5) * 120,
+    vy: 40 + Math.random() * 60,
+    vh: 60 + Math.random() * 80,
+    size: 2.5,
+    color: '#fff3b0',
+    life: 0.18,
+    maxLife: 0.18,
+  });
+}
+
+function updateEffects(dt) {
+  const fall = state === 'playing' ? CONFIG.scrollSpeed * dt : 0; // 조각도 도로와 함께 뒤로 흘러간다
+  shake = Math.max(0, shake - dt * 20);
+
+  for (const p of particles) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt + fall;
+    p.vh -= 620 * dt;            // 중력
+    p.h += p.vh * dt;
+    if (p.h < 0) {               // 땅에 닿으면 살짝 튀고 느려진다
+      p.h = 0;
+      p.vh *= -0.35;
+      p.vx *= 0.6;
+      p.vy *= 0.6;
+    }
+    p.life -= dt;
+  }
+  particles = particles.filter((p) => p.life > 0);
+
+  for (const m of muzzles) m.life -= dt;
+  muzzles = muzzles.filter((m) => m.life > 0);
+
+  for (const t of texts) { t.y -= 40 * dt; t.life -= dt; }
+  texts = texts.filter((t) => t.life > 0);
+
+  // 병사 수가 바뀌면 숫자가 커졌다가 돌아온다 (늘면 초록, 줄면 빨강)
+  if (squad.count !== shownCount) {
+    countPopColor = squad.count > shownCount ? '#5dff8a' : '#ff6b6b';
+    countPop = 1;
+    shownCount = squad.count;
+  }
+  countPop = Math.max(0, countPop - dt * 3.5);
 }
 
 // 분대 화력: 병사가 많을수록, 총 레벨이 높을수록 더 자주, 더 세게 쏜다
@@ -381,8 +529,8 @@ function bulletDamage() {
   return weaponLevel + Math.floor(squad.count / 40);
 }
 
-function addText(text, x, y, color) {
-  texts.push({ text, x, y, color, life: 1 });
+function addText(text, x, y, color, size = 30) {
+  texts.push({ text, x, y, color, size, life: 1 });
 }
 
 // 병사 수에 따라 분대가 차지하는 폭
@@ -439,16 +587,22 @@ function draw() {
   items.sort((a, b) => a.y - b.y);
   for (const item of items) item.draw();
 
+  drawMuzzles();
+  drawParticles();
   drawFog();
 
+  // 병사 수: 바뀌는 순간 커지면서 색이 변한다
   const front = project(squad.x, CONFIG.squadY);
-  drawLabel(String(squad.count), front.x, front.y - 64, 22, '#ffffff');
+  drawLabel(String(squad.count), front.x, front.y - 64, 22 * (1 + 0.7 * countPop), countPop > 0.05 ? countPopColor : '#ffffff');
 
+  // 떠오르는 글자: 처음에 '팡' 하고 커졌다가 제 크기로 돌아온다
   for (const t of texts) {
     const p = project(t.x, t.y);
     if (!p) continue;
-    ctx.globalAlpha = Math.max(0, t.life);
-    drawLabel(t.text, p.x, p.y - 80 * p.s, 30 * p.s, t.color);
+    const age = 1 - t.life;
+    const pop = age < 0.1 ? 0.5 + age * 11 : Math.max(1, 1.6 - (age - 0.1) * 3);
+    ctx.globalAlpha = Math.min(1, t.life * 2.5);
+    drawLabel(t.text, p.x, p.y - 80 * p.s, t.size * p.s * pop, t.color);
     ctx.globalAlpha = 1;
   }
   ctx.restore();
@@ -457,6 +611,7 @@ function draw() {
   if (state === 'ready') drawOverlay('GATE SQUAD', '탭(클릭)해서 시작');
   if (state === 'win') drawOverlay(`STAGE ${stage} CLEAR!`, '탭해서 다음 스테이지');
   if (state === 'lose') drawOverlay('GAME OVER', '탭해서 다시 도전');
+  drawMuteButton();
 }
 
 // 하늘과 멀리 보이는 도시 실루엣 [x, 폭, 높이]
@@ -522,6 +677,32 @@ function drawGround() {
     ctx.lineTo(b.x - 3 * b.s, b.y);
     ctx.fill();
   }
+}
+
+function drawParticles() {
+  for (const pt of particles) {
+    const p = project(pt.x, pt.y);
+    if (!p) continue;
+    const size = pt.size * p.s;
+    ctx.globalAlpha = Math.min(1, (pt.life / pt.maxLife) * 2);
+    ctx.fillStyle = pt.color;
+    ctx.fillRect(p.x - size / 2, p.y - pt.h * p.s - size / 2, size, size);
+  }
+  ctx.globalAlpha = 1;
+}
+
+// 총구 불꽃: 총알이 나가는 순간 아주 잠깐 반짝인다
+function drawMuzzles() {
+  for (const m of muzzles) {
+    const p = project(m.x, CONFIG.squadY - 6);
+    if (!p) continue;
+    ctx.globalAlpha = Math.min(1, m.life / 0.06);
+    ctx.fillStyle = '#fff6c2';
+    ctx.beginPath();
+    ctx.arc(p.x, p.y - 44 * p.s, 5 * p.s, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.globalAlpha = 1;
 }
 
 // 지평선 근처를 뿌옇게 덮는 안개 — 먼 곳이 자연스럽게 사라져 보인다
@@ -604,6 +785,11 @@ function drawZombie(z) {
   drawShadow(p.x, p.y, z.r * 1.1 * s);
   if (IMAGES[key]) {
     drawStanding(IMAGES[key], p.x, p.y + z.r * 0.2 * s, height);
+    if (z.flash > 0 && FLASH_IMAGES[key]) { // 맞는 순간 하얀 실루엣을 덮어 그린다
+      ctx.globalAlpha = fadeFor(s) * 0.8;
+      drawStanding(FLASH_IMAGES[key], p.x, p.y + z.r * 0.2 * s, height);
+      ctx.globalAlpha = fadeFor(s);
+    }
   } else {
     ctx.fillStyle = z.boss ? '#7d2bd1' : '#6fbf4a';
     ctx.beginPath();
@@ -656,8 +842,14 @@ function drawStatue(st) {
     ctx.fillRect(p.x, p.y - 80 * u, 24 * u, 80 * u);
   }
   if (st.flash > 0) { // 맞는 순간 하얗게 번쩍
-    ctx.fillStyle = 'rgba(255,255,255,0.55)';
-    ctx.fillRect(p.x - 24 * s, p.y - height, 48 * s, height);
+    if (FLASH_IMAGES.statue) {
+      ctx.globalAlpha = fadeFor(s) * 0.8;
+      drawStanding(FLASH_IMAGES.statue, p.x, p.y + 4 * s, height);
+      ctx.globalAlpha = fadeFor(s);
+    } else {
+      ctx.fillStyle = 'rgba(255,255,255,0.55)';
+      ctx.fillRect(p.x - 24 * s, p.y - height, 48 * s, height);
+    }
   }
   // 남은 체력과 "부수면 총이 강해진다"는 표시
   drawLabel('총 UP', p.x, p.y - height - 30 * s, 15 * s, '#ffd34d');
@@ -746,6 +938,21 @@ function drawHud() {
   }
 }
 
+// 왼쪽 아래 소리 켜기/끄기 버튼 (M 키로도 된다)
+function drawMuteButton() {
+  const b = MUTE_BUTTON;
+  ctx.fillStyle = 'rgba(0,0,0,0.45)';
+  ctx.beginPath();
+  ctx.arc(b.x + b.size / 2, b.y + b.size / 2, b.size / 2, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.font = '18px sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillText(sfx.isMuted() ? '🔇' : '🔊', b.x + b.size / 2, b.y + b.size / 2 + 1);
+  ctx.textBaseline = 'alphabetic';
+}
+
 function drawOverlay(title, sub) {
   ctx.fillStyle = 'rgba(0,0,0,0.55)';
   ctx.fillRect(0, 0, W, H);
@@ -775,6 +982,7 @@ function loop(now) {
   const dt = Math.min(0.05, (now - lastTime) / 1000); // 탭 전환 후 큰 점프 방지
   lastTime = now;
   update(dt);
+  updateEffects(dt);
   draw();
   requestAnimationFrame(loop);
 }

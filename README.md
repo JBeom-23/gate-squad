@@ -14,14 +14,15 @@ python3 -m http.server 8000
 브라우저에서 http://localhost:8000 열기.
 (VS Code를 쓴다면 "Live Server" 확장으로 index.html 을 열어도 됩니다.)
 
-**조작**: 마우스/터치로 좌우 드래그, 또는 ← → 키 / A D 키. 시작·재시작은 클릭 또는 스페이스.
+**조작**: 마우스/터치로 좌우 드래그, 또는 ← → 키 / A D 키. 시작·재시작은 클릭 또는 스페이스. 소리 켜기/끄기는 왼쪽 아래 버튼 또는 M 키.
 
 ## 폴더 구조
 
 ```
 gate-squad/
 ├── index.html          # 웹페이지 (캔버스 하나)
-├── src/game.js         # 게임 코드 전부 (주석 많음)
+├── src/game.js         # 게임 규칙과 그리기 (주석 많음)
+├── src/sound.js        # 효과음 (소리 파일 없이 코드로 만든다)
 ├── assets/
 │   ├── images/         # 일러스트 — 필요한 목록은 assets/images/README.md
 │   └── sounds/         # 효과음/배경음 (예정)
